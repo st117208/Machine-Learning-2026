@@ -1,0 +1,33 @@
+{
+  "n_rows": 36733,
+  "n_train": 29349,
+  "n_test": 7384,
+  "years": [
+    2011,
+    2012,
+    2013,
+    2014,
+    2015
+  ],
+  "test_year": 2015,
+  "ridge_best_alpha": 0.007498942093324558,
+  "lasso_best_alpha": "{'m__alpha': 0.005623413251903491}",
+  "enet_best_params": "{'m__alpha': 0.01, 'm__l1_ratio': 0.2}",
+  "phys_ridge_best_alpha": "{'m__alpha': 10.0}",
+  "best_model_by_test_rmse": "Физические признаки, Ridge",
+  "best_test_RMSE": 1.6264399235156326,
+  "best_test_MAE": 1.0690415093760748,
+  "best_test_R2": 0.4703433622111176,
+  "residual_checks": [
+    {
+      "check": "Spearman(прогноз, остаток)",
+      "rho": -0.45191467878847236,
+      "p_value": 0.0
+    },
+    {
+      "check": "Spearman(TIT, остаток)",
+      "rho": 0.3101160121587188,
+      "p_value": 2.446378780491055e-164
+    }
+  ]
+}

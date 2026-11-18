@@ -1,0 +1,51 @@
+{
+  "n_samples": 1941,
+  "n_features": 27,
+  "n_classes": 7,
+  "class_counts": {
+    "Pastry": 158,
+    "Z_Scratch": 190,
+    "K_Scratch": 391,
+    "Stains": 72,
+    "Dirtiness": 55,
+    "Bumps": 402,
+    "Other_Faults": 673
+  },
+  "device": "cpu",
+  "best_model": "MLP",
+  "best_arch_depth": 4,
+  "best_arch_width": 128,
+  "best_n_params": 54023,
+  "best_test_macro_f1": 0.7638073062945987,
+  "best_test_accuracy": 0.7583547557840618,
+  "best_test_balanced_accuracy": 0.783840559561111,
+  "best_test_macro_roc_auc_ovr": 0.945563902145296,
+  "n_runs": 5,
+  "f1_mean": 0.7506933583378079,
+  "f1_std": 0.010686207783314463,
+  "control": {
+    "sin_x": {
+      "identity": {
+        "test_mse": 0.47118738293647766,
+        "test_mse_std": 0.0
+      },
+      "relu": {
+        "test_mse": 0.015054246915193895,
+        "test_mse_std": 0.019311469843323607
+      },
+      "tanh": {
+        "test_mse": 0.00813948041468393,
+        "test_mse_std": 0.011108496479237277
+      }
+    },
+    "shuffled_target": {
+      "dummy_acc": 0.2916666666666667,
+      "logreg_acc": 0.37083333333333335,
+      "note": "качество на перемешанной цели не превосходит тривиальную модель"
+    }
+  },
+  "physics_prior": {
+    "acc_lum_only_logreg": 0.20051413881748073,
+    "f1_lum_only_logreg": 0.04772101560110126
+  }
+}

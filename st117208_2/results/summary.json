@@ -1,0 +1,24 @@
+{
+  "n_objects": 17898,
+  "n_features": 8,
+  "n_pulsars": 1639,
+  "n_non_pulsars": 16259,
+  "pulsar_share": 0.09157447759526204,
+  "n_train": 12528,
+  "n_test": 5370,
+  "best_model": "Градиентный бустинг",
+  "best_params": {
+    "l2_regularization": 1.0,
+    "learning_rate": 0.1,
+    "max_depth": 5,
+    "max_iter": 100
+  },
+  "best_cv_f1": 0.8857998858409504,
+  "final_test_accuracy": 0.9800744878957169,
+  "final_test_balanced_accuracy": 0.92050045500455,
+  "final_test_precision": 0.9287305122494433,
+  "final_test_recall": 0.8475609756097561,
+  "final_test_f1": 0.8862911795961743,
+  "final_test_roc_auc": 0.9774612329456629,
+  "final_test_pr_auc": 0.928001955123758
+}

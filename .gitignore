@@ -1,0 +1,45 @@
+# --- Архивы и методичка (в репозиторий не кладём) ---
+*.zip
+2021-11gost_7.32-2017.pdf
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Виртуальные окружения ---
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# --- Кэш и служебные файлы инструментов ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --- Логи ---
+*.log
+stderr.log
+run.log
+
+# --- Редакторы и ОС ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Временные файлы ---
+*.tmp
+*.bak
+*~
