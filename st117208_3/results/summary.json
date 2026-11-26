@@ -147,5 +147,91 @@
       "silhouette": NaN,
       "davies_bouldin": NaN
     }
-  }
+  },
+  "drift_residuals": [
+    {
+      "series": "PC1",
+      "control": "без контроля",
+      "n": 9357,
+      "slope_per_year": -0.5413,
+      "ci_low": -1.1939,
+      "ci_high": 0.1114,
+      "p_value": 0.1041,
+      "theil_sen": -0.5969,
+      "kendall_tau": -0.058,
+      "kendall_p": 0.0
+    },
+    {
+      "series": "PC1",
+      "control": "погода (T, RH, час, день года)",
+      "n": 9357,
+      "slope_per_year": -0.4797,
+      "ci_low": -1.1072,
+      "ci_high": 0.1478,
+      "p_value": 0.134,
+      "theil_sen": -0.3356,
+      "kendall_tau": -0.0292,
+      "kendall_p": 0.0
+    },
+    {
+      "series": "PC1",
+      "control": "CO + T + RH",
+      "n": 7674,
+      "slope_per_year": 0.0435,
+      "ci_low": -0.2906,
+      "ci_high": 0.3776,
+      "p_value": 0.7985,
+      "theil_sen": -0.0218,
+      "kendall_tau": -0.0059,
+      "kendall_p": 0.4356
+    },
+    {
+      "series": "PT08.S1(CO)",
+      "control": "CO(GT) + T + RH",
+      "n": 7674,
+      "slope_per_year": -0.0539,
+      "ci_low": -0.3997,
+      "ci_high": 0.292,
+      "p_value": 0.7601,
+      "theil_sen": 0.0178,
+      "kendall_tau": 0.0084,
+      "kendall_p": 0.2702
+    },
+    {
+      "series": "PT08.S3(NOx)",
+      "control": "NOx(GT) + T + RH",
+      "n": 7718,
+      "slope_per_year": -0.5504,
+      "ci_low": -0.797,
+      "ci_high": -0.3039,
+      "p_value": 0.0,
+      "theil_sen": -0.4161,
+      "kendall_tau": -0.1537,
+      "kendall_p": 0.0
+    },
+    {
+      "series": "PT08.S4(NO2)",
+      "control": "NO2(GT) + T + RH",
+      "n": 7715,
+      "slope_per_year": -1.7809,
+      "ci_low": -1.9583,
+      "ci_high": -1.6034,
+      "p_value": 0.0,
+      "theil_sen": -1.5484,
+      "kendall_tau": -0.4406,
+      "kendall_p": 0.0
+    },
+    {
+      "series": "PT08.S5(O3)",
+      "control": "NO2(GT) + T + RH",
+      "n": 7715,
+      "slope_per_year": -0.4944,
+      "ci_low": -0.7182,
+      "ci_high": -0.2706,
+      "p_value": 0.0,
+      "theil_sen": -0.4867,
+      "kendall_tau": -0.1436,
+      "kendall_p": 0.0
+    }
+  ]
 }

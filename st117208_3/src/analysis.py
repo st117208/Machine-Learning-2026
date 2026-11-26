@@ -38,6 +38,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy import stats
 from scipy.cluster.hierarchy import dendrogram, linkage
 from sklearn.decomposition import FactorAnalysis, PCA
 from sklearn.inspection import permutation_importance  # не используется, оставлен для расширяемости
@@ -625,8 +626,186 @@ def plot_components_with_meteo(times_all, pc1, pc2, T_all, RH_all):
     ax.set_title("Температура и относительная влажность во времени")
     ax.legend(fontsize=8, loc="upper right")
     axes[-1].set_xlabel("Время")
-    fig.suptitle("Главные компоненты и метеопараметры во времени (дрейф и сезонность)")
+    fig.suptitle("Главные компоненты и метеопараметры во времени (сезонность и медленный ход уровня)")
     savefig(fig, "variant_components_with_meteo.png")
+
+
+# ----------------------------------------------------------------------------
+# Проверка дрейфа по остаткам
+# ----------------------------------------------------------------------------
+
+DRIFT_HAC_LAG = 168  # неделя: остатки автокоррелированы на десятки часов
+
+
+def _ols_hac(y, X, lag: int = DRIFT_HAC_LAG):
+    """МНК с ошибками Ньюи–Уэста (HAC). X передаётся без столбца константы."""
+    X = np.column_stack([np.ones(len(y)), X])
+    xtx_inv = np.linalg.inv(X.T @ X)
+    beta = xtx_inv @ X.T @ y
+    resid = y - X @ beta
+    n, k = X.shape
+    xe = X * resid[:, None]
+    meat = xe.T @ xe
+    for l in range(1, lag + 1):
+        w = 1.0 - l / (lag + 1)
+        g = (X[l:] * resid[l:, None]).T @ (X[:-l] * resid[:-l, None])
+        meat += w * (g + g.T)
+    cov = xtx_inv @ meat @ xtx_inv * n / (n - k)
+    se = np.sqrt(np.diag(cov))
+    p = 2.0 * (1.0 - stats.norm.cdf(np.abs(beta / se)))
+    return beta, se, p, resid, cov
+
+
+def _acf(x, max_lag: int):
+    x = np.asarray(x, dtype=float)
+    x = x - x.mean()
+    denom = float(np.dot(x, x))
+    return np.array([float(np.dot(x[:-l], x[l:])) / denom for l in range(1, max_lag + 1)])
+
+
+def run_drift_residual_analysis(dfp, pca_sm, scaler_sm):
+    """Проверка вывода о дрейфе по остаткам.
+
+    Для общей компоненты и для каждого сенсора строится регрессия на погоду и
+    эталонную концентрацию соответствующего газа, после чего остаток
+    проверяется на линейный тренд. Ошибки — Ньюи–Уэста (лаг 168 ч), потому что
+    остатки сильно автокоррелированы; дополнительно считается наклон
+    Тейла–Сена и коэффициент Кендалла.
+    """
+    t = ((dfp["datetime"] - dfp["datetime"].min()).dt.total_seconds()
+         / (365.25 * 24 * 3600)).values
+    T = dfp["T"].values
+    RH = dfp["RH"].values
+    hour = dfp["datetime"].dt.hour.values
+    doy = dfp["datetime"].dt.dayofyear.values
+    season = np.column_stack([
+        np.sin(2 * np.pi * hour / 24.0), np.cos(2 * np.pi * hour / 24.0),
+        np.sin(2 * np.pi * doy / 365.25), np.cos(2 * np.pi * doy / 365.25),
+    ])
+
+    X_all = scaler_sm.transform(dfp[SENS_METEO].values)
+    pc1 = pca_sm["pca_full"].transform(X_all)[:, 0]
+
+    co = dfp[CO_GT].replace(-200, np.nan).values
+    ok_co = np.isfinite(co)
+
+    rows = []
+
+    def add(name, control, y, controls, tt):
+        Xc = np.column_stack(controls) if controls else np.empty((len(y), 0))
+        X1 = np.column_stack([Xc, tt]) if Xc.shape[1] else tt[:, None]
+        b1, se1, p1, _, _ = _ols_hac(y, X1)
+        b0, se0, p0, resid0, _ = _ols_hac(y, Xc)
+        # робастная проверка: наклон Тейла–Сена по остаткам и времени,
+        # очищенному от тех же контролей (иначе оценка смещена)
+        t_clean = tt - Xc @ np.linalg.lstsq(Xc, tt, rcond=None)[0] if Xc.shape[1] else tt
+        ts = stats.theilslopes(resid0, t_clean)
+        tau = stats.kendalltau(t_clean, resid0)
+        row = {
+            "series": name, "control": control, "n": int(len(y)),
+            "slope_per_year": float(b1[-1]),
+            "ci_low": float(b1[-1] - 1.96 * se1[-1]),
+            "ci_high": float(b1[-1] + 1.96 * se1[-1]),
+            "p_value": float(p1[-1]),
+            "theil_sen": float(ts[0]),
+            "kendall_tau": float(tau[0]),
+            "kendall_p": float(tau[1]),
+        }
+        rows.append(row)
+        return row, resid0
+
+    add("PC1", "без контроля", pc1, [], t)
+    add("PC1", "погода (T, RH, час, день года)", pc1, [T, RH, season], t)
+    pc1_row, pc1_resid = add(
+        "PC1", "CO + T + RH", pc1[ok_co], [co[ok_co], T[ok_co], RH[ok_co]], t[ok_co]
+    )
+
+    pairs = {
+        "PT08.S1(CO)": "CO(GT)",
+        "PT08.S3(NOx)": "NOx(GT)",
+        "PT08.S4(NO2)": "NO2(GT)",
+        "PT08.S5(O3)": "NO2(GT)",
+    }
+    for sensor, gas in pairs.items():
+        j = SENS_METEO.index(sensor)
+        y = X_all[:, j]
+        g = dfp[gas].replace(-200, np.nan).values
+        ok = np.isfinite(g) & np.isfinite(y)
+        add(sensor, f"{gas} + T + RH", y[ok], [g[ok], T[ok], RH[ok]], t[ok])
+
+    table = pd.DataFrame(rows)
+    table.to_csv(RES_DIR / "drift_residuals.csv", index=False, encoding="utf-8-sig")
+    table.to_markdown(RES_DIR / "drift_residuals.md", index=False, floatfmt=".4f")
+
+    # --- Рисунок 19: остатки PC1 и их автокорреляция ---
+    times = pd.to_datetime(dfp.loc[ok_co, "datetime"].values)
+    resid = np.asarray(pc1_resid)
+    x0 = t[ok_co]
+
+    fig, axes = plt.subplots(2, 1, figsize=(9.6, 6.4),
+                             gridspec_kw={"height_ratios": [2.3, 1.0]})
+    ax = axes[0]
+    ax.scatter(times, resid, s=3, alpha=0.22, color="#4c72b0", edgecolors="none",
+               label="остаток модели")
+    roll = pd.Series(resid, index=times).rolling("30D", min_periods=24 * 7).median()
+    ax.plot(roll.index, roll.values, color="#1f3b73", lw=1.6, label="медиана за 30 дней")
+    br, ser, pr, _, covr = _ols_hac(resid, x0[:, None])
+    line = br[0] + br[1] * x0
+    band = 1.96 * np.sqrt(covr[0, 0] + 2 * x0 * covr[0, 1] + x0 ** 2 * covr[1, 1])
+    ax.plot(times, line, color="#dd8452", lw=2.0,
+            label=f"тренд {pc1_row['slope_per_year']:+.2f} σ/год")
+    ax.fill_between(times, line - band, line + band, color="#dd8452", alpha=0.18,
+                    lw=0, label="95 % доверительная полоса")
+    ax.axhline(0, color="black", lw=0.8)
+    ax.set_ylabel("Остаток PC1, σ")
+    ax.set_title("а) Остатки PC1 после учёта CO, температуры и влажности")
+    ax.legend(fontsize=8, loc="upper right", ncol=2)
+
+    ax = axes[1]
+    max_lag = 72
+    acf = _acf(resid, max_lag)
+    ax.bar(np.arange(1, max_lag + 1), acf, width=0.8, color="#4c72b0")
+    ax.axhline(0, color="black", lw=0.8)
+    ax.axhline(1.96 / np.sqrt(len(resid)), color="#dd8452", lw=0.9, ls="--")
+    ax.set_xlabel("Лаг, ч")
+    ax.set_ylabel("Автокорреляция")
+    ax.set_title("б) Автокорреляционная функция остатков (первые 72 часа)")
+    savefig(fig, "drift_pc1_residuals.png")
+
+    # --- Рисунок 20: сдвиг остатков за год с доверительными интервалами ---
+    forest = table[table["series"].isin(
+        ["PC1", "PT08.S1(CO)", "PT08.S3(NOx)", "PT08.S4(NO2)", "PT08.S5(O3)"]
+    )].copy()
+    labels = []
+    for _, r in forest.iterrows():
+        if r["series"] == "PC1":
+            labels.append("PC1\n(погода + CO)" if "CO" in r["control"] else
+                          "PC1\n(без контроля)" if r["control"] == "без контроля" else
+                          "PC1\n(погода)")
+        else:
+            labels.append(r["series"].replace("PT08.", "").replace("(", "\n("))
+    forest = forest.reset_index(drop=True)
+
+    fig, ax = plt.subplots(figsize=(8.6, 4.0))
+    ypos = np.arange(len(forest))
+    for i, r in forest.iterrows():
+        sig = (r["ci_low"] > 0) or (r["ci_high"] < 0)
+        color = "#dd8452" if sig else "#4c72b0"
+        ax.plot([r["ci_low"], r["ci_high"]], [i, i], color=color, lw=2.0, solid_capstyle="butt")
+        ax.plot(r["slope_per_year"], i, "o", color=color, ms=6)
+        ax.text(r["ci_high"] + 0.06, i, f"{r['slope_per_year']:+.2f}".replace(".", ","),
+                va="center", fontsize=8)
+    ax.axvline(0, color="black", lw=1.0)
+    ax.set_yticks(ypos)
+    ax.set_yticklabels(labels, fontsize=9)
+    ax.invert_yaxis()
+    ax.set_xlabel("Сдвиг остатка за год, σ (95 % доверительный интервал)")
+    ax.set_title("Тренд остатков: общая компонента и отдельные сенсоры")
+    ax.set_xlim(forest["ci_low"].min() - 0.35, forest["ci_high"].max() + 0.45)
+    ax.grid(axis="y", visible=False)
+    savefig(fig, "drift_sensor_trends.png")
+
+    return table
 
 
 # ----------------------------------------------------------------------------
@@ -710,6 +889,12 @@ def main():
     plot_components_with_meteo(dfp["datetime"].values, Z_all_proj[:, 0], Z_all_proj[:, 1],
                                dfp["T"].values, dfp["RH"].values)
 
+    # проверка вывода о дрейфе: тренд остатков после учёта погоды и эталонов
+    print("Проверка дрейфа по остаткам...")
+    drift_table = run_drift_residual_analysis(dfp, pca_sm, scaler_sm)
+    print(drift_table[["series", "control", "slope_per_year", "ci_low", "ci_high", "p_value"]]
+          .to_string(index=False, float_format=lambda v: f"{v:+.3f}"))
+
     # кластеризация: подвыборка из обучения (первые 1200 по времени), PCA-координаты (сенсоры+погода)
     print("Кластеризация (<=1200 объектов, PCA-координаты сенсоры+погода)...")
     Z_tr_sm = pca_sm["Xtr_s"]  # стандарт. координаты обучения
@@ -779,6 +964,7 @@ def main():
         "clustering_best_k": cl["best_k"],
         "clustering_dbscan_eps_final": cl["eps_final"],
         "clustering_dbscan_results": cl["db_results"],
+        "drift_residuals": drift_table.round(4).to_dict(orient="records"),
     }
 
     (RES_DIR / "summary.json").write_text(

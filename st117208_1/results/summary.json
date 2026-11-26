@@ -29,5 +29,22 @@
       "rho": 0.3101160121587188,
       "p_value": 2.446378780491055e-164
     }
-  ]
+  ],
+  "log_target": {
+    "direct_alpha": 10.0,
+    "log_alpha": 316.22776601683796,
+    "smearing": 1.144922870042527,
+    "direct_test_MAE": 1.0690415093760748,
+    "direct_test_RMSE": 1.6264399235156326,
+    "direct_test_R2": 0.4703433622111176,
+    "log_test_MAE": 1.0997903650957006,
+    "log_test_RMSE": 1.6500174814677788,
+    "log_test_R2": 0.45487580559692575,
+    "log_smearing_test_MAE": 0.9502145396373647,
+    "log_smearing_test_RMSE": 1.5015632334193165,
+    "log_smearing_test_R2": 0.5485541983187951,
+    "log_smearing_cv_RMSE": 1.5382093720972754,
+    "direct_cv_RMSE": 1.6294643563764113,
+    "best_overall_by_test_rmse": "Физические признаки, Ridge (ln CO + поправка)"
+  }
 }

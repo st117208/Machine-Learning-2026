@@ -11,6 +11,11 @@ UCI Steel Plates Faults Data Set — многоклассовая классиф
   * перебор глубины (1–4 слоя) и ширины (8–256 нейронов) с числом параметров;
   * исследование оптимизатора (SGD с моментом / Adam / AdamW), learning rate
     (лог-сетка, ≥4 значения), размера мини-батча, weight decay;
+  * расширенный случайный поиск (150 конфигураций): глубина 1–4, ширина 32–512,
+    сужающиеся пирамиды, активации ReLU/tanh/leaky ReLU, dropout, label smoothing,
+    взвешивание классов, три оптимизатора, lr, батч и weight decay; отбор
+    конфигураций по 5-кратной кросс-валидации на train+val, финальный ансамбль
+    из нескольких лучших конфигураций и инициализаций;
   * early stopping по проверочной ошибке с patience и сохранение лучших весов;
   * фиксация градиентных и весовых норм по эпохам;
   * контрольные эксперименты: y = sin x (восстановление нелинейности) и
@@ -229,7 +234,8 @@ def evaluate_sklearn(name, model, X_train, y_train, X_val, y_val, X_test, y_test
 
 
 class MLP(nn.Module):
-    def __init__(self, n_in: int, n_out: int, widths: list, activation: str = "relu"):
+    def __init__(self, n_in: int, n_out: int, widths: list, activation: str = "relu",
+                 dropout: float = 0.0):
         super().__init__()
         layers = []
         prev = n_in
@@ -237,6 +243,8 @@ class MLP(nn.Module):
         for w in widths:
             layers.append(nn.Linear(prev, w))
             layers.append(act)
+            if dropout > 0:
+                layers.append(nn.Dropout(dropout))
             prev = w
         layers.append(nn.Linear(prev, n_out))
         self.net = nn.Sequential(*layers)
@@ -247,6 +255,10 @@ class MLP(nn.Module):
             return nn.ReLU()
         if name == "tanh":
             return nn.Tanh()
+        if name == "leaky_relu":
+            return nn.LeakyReLU(negative_slope=0.1)
+        if name == "elu":
+            return nn.ELU()
         if name == "identity":
             return nn.Identity()
         raise ValueError(name)
@@ -273,8 +285,16 @@ def train_mlp(
     patience: int = 20,
     seed: int = SEED,
     record_norms: bool = True,
+    label_smoothing: float = 0.0,
+    class_weights=None,
+    monitor: str = "loss",
+    restore_best: bool = True,
 ):
-    """Явный цикл обучения с early stopping, записью норм градиентов и весов."""
+    """Явный цикл обучения с early stopping, записью норм градиентов и весов.
+
+    monitor="loss" — ранняя остановка по проверочному loss (как в базовом
+    конвейере), monitor="f1" — по макро-F1 на проверочной части.
+    """
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -291,7 +311,12 @@ def train_mlp(
     else:  # adamw
         optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    criterion = nn.CrossEntropyLoss()
+    weight_tensor = None
+    if class_weights is not None:
+        weight_tensor = torch.tensor(
+            np.asarray(class_weights, dtype=np.float32), device=DEVICE
+        )
+    criterion = nn.CrossEntropyLoss(weight=weight_tensor, label_smoothing=label_smoothing)
 
     # индексы Linear-слоёв внутри Sequential (каждый второй, начиная с 0)
     linear_layers = [m for m in model.net if isinstance(m, nn.Linear)]
@@ -299,7 +324,7 @@ def train_mlp(
 
     history = {
         "train_loss": [], "train_acc": [],
-        "val_loss": [], "val_acc": [],
+        "val_loss": [], "val_acc": [], "val_macro_f1": [],
         "grad_norm": [], "weight_norm": [],
         # по-слойные нормы: список по эпохам, внутри список по слоям (матрицы весов)
         "layer_weight_norms": [],
@@ -307,6 +332,7 @@ def train_mlp(
     }
 
     best_val_loss = float("inf")
+    best_score = float("-inf") if monitor == "f1" else float("inf")
     best_state = None
     patience_counter = 0
     best_epoch = 0
@@ -377,8 +403,13 @@ def train_mlp(
             val_acc = (val_pred == yva).float().mean().item()
         history["val_loss"].append(val_loss)
         history["val_acc"].append(val_acc)
+        val_f1 = float(f1_score(y_val, val_pred.cpu().numpy(), average="macro", zero_division=0))
+        history["val_macro_f1"].append(val_f1)
 
-        if val_loss < best_val_loss:
+        score = val_f1 if monitor == "f1" else val_loss
+        improved = score > best_score if monitor == "f1" else score < best_score
+        if improved:
+            best_score = score
             best_val_loss = val_loss
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
             patience_counter = 0
@@ -388,7 +419,7 @@ def train_mlp(
             if patience_counter >= patience:
                 break
 
-    if best_state is not None:
+    if best_state is not None and restore_best:
         model.load_state_dict(best_state)
 
     return history, best_epoch, best_val_loss
@@ -431,6 +462,448 @@ def evaluate_mlp_from_history(name, model, X_test, y_test, history, train_time):
     except Exception:
         metrics["test_macro_roc_auc_ovr"] = float("nan")
     return metrics, y_pred, y_prob
+
+
+# ----------------------------------------------------------------------------
+# Расширенный поиск гиперпараметров MLP
+# ----------------------------------------------------------------------------
+
+NN_ACTIVATIONS = ["relu", "tanh", "leaky_relu"]
+
+
+def _balanced_class_weights(y: np.ndarray) -> np.ndarray:
+    """Веса классов, обратные частоте (нормированы к среднему 1)."""
+    counts = np.bincount(y, minlength=N_CLASSES).astype(float)
+    w = len(y) / (N_CLASSES * np.maximum(counts, 1.0))
+    return w / w.mean()
+
+
+def _sample_nn_config(rng: np.random.Generator) -> dict:
+    """Случайная точка широкого пространства архитектур и гиперпараметров."""
+    n_layers = int(rng.choice([1, 2, 3, 4], p=[0.20, 0.35, 0.30, 0.15]))
+    base = int(rng.choice([32, 48, 64, 96, 128, 192, 256, 384, 512]))
+    if rng.random() < 0.5:
+        widths = [base] * n_layers
+    else:  # сужающаяся пирамида: широкий вход, узкий выход
+        factors = np.linspace(1.0, 0.4, n_layers)
+        widths = [max(16, int(round(base * f / 16.0)) * 16) for f in factors]
+    opt = str(rng.choice(["adam", "adamw", "sgd"], p=[0.45, 0.30, 0.25]))
+    if opt == "sgd":
+        lr = float(10 ** rng.uniform(-3.2, -1.0))
+    else:
+        lr = float(10 ** rng.uniform(-4.0, -2.2))
+    return {
+        "widths": widths,
+        "activation": str(rng.choice(NN_ACTIVATIONS, p=[0.5, 0.3, 0.2])),
+        "dropout": float(rng.choice([0.0, 0.0, 0.1, 0.2, 0.3])),
+        "optimizer": opt,
+        "lr": lr,
+        "batch_size": int(rng.choice([32, 64, 128, 256, 512])),
+        "weight_decay": float(rng.choice([0.0, 1e-5, 1e-4, 1e-3, 1e-2])),
+        "label_smoothing": float(rng.choice([0.0, 0.0, 0.05, 0.1])),
+        "class_weights": bool(rng.random() < 0.4),
+    }
+
+
+def _config_key(cfg: dict) -> str:
+    return (
+        f"{'x'.join(map(str, cfg['widths']))}|{cfg['activation']}|{cfg['dropout']}|"
+        f"{cfg['optimizer']}|{cfg['lr']:.5g}|{cfg['batch_size']}|"
+        f"{cfg['weight_decay']:.5g}|{cfg['label_smoothing']}|{int(cfg['class_weights'])}"
+    )
+
+
+def _train_config(cfg, Xtr, ytr, Xva, yva, seed, patience=25, max_epochs=250):
+    model = MLP(
+        N_FEATURES, N_CLASSES, cfg["widths"],
+        activation=cfg["activation"], dropout=cfg["dropout"],
+    ).to(DEVICE)
+    weights = _balanced_class_weights(ytr) if cfg["class_weights"] else None
+    t0 = time.time()
+    history, best_epoch, _ = train_mlp(
+        model, Xtr, ytr, Xva, yva,
+        optimizer_name=cfg["optimizer"], lr=cfg["lr"],
+        batch_size=cfg["batch_size"], weight_decay=cfg["weight_decay"],
+        max_epochs=max_epochs, patience=patience, seed=seed,
+        label_smoothing=cfg["label_smoothing"], class_weights=weights,
+        monitor="f1",
+    )
+    return model, history, best_epoch, time.time() - t0
+
+
+def _test_metrics(y_prob: np.ndarray, y_test: np.ndarray) -> dict:
+    y_pred = y_prob.argmax(1)
+    out = {
+        "test_accuracy": float((y_pred == y_test).mean()),
+        "test_balanced_accuracy": float(balanced_accuracy_score(y_test, y_pred)),
+        "test_macro_f1": float(f1_score(y_test, y_pred, average="macro")),
+        "test_f1_per_class": f1_score(y_test, y_pred, average=None).tolist(),
+        "test_confusion": confusion_matrix(y_test, y_pred).tolist(),
+    }
+    try:
+        out["test_macro_roc_auc_ovr"] = float(
+            roc_auc_score(y_test, y_prob, multi_class="ovr", average="macro")
+        )
+    except Exception:
+        out["test_macro_roc_auc_ovr"] = float("nan")
+    return out
+
+
+def run_extended_nn_search(
+    Xtr_s, y_train, Xva_s, y_val, Xte_s, y_test,
+    n_trials: int = 120, top_k: int = 5, n_stable_seeds: int = 3,
+    n_final_seeds: int = 5,
+) -> dict:
+    """Широкий случайный поиск архитектур и гиперпараметров MLP.
+
+    Конфигурации сравниваются по макро-F1 на проверочной части; тест для
+    выбранной конфигурации используется один раз. Дополнительно строится
+    ансамбль из нескольких инициализаций (усреднение вероятностей).
+    """
+    print(f"  случайный поиск: {n_trials} конфигураций...")
+    rng = np.random.default_rng(SEED + 7)
+    rows = []
+    seen = set()
+    t_start = time.time()
+    while len(rows) < n_trials:
+        cfg = _sample_nn_config(rng)
+        key = _config_key(cfg)
+        if key in seen:
+            continue
+        seen.add(key)
+        model, history, best_epoch, train_time = _train_config(
+            cfg, Xtr_s, y_train, Xva_s, y_val, seed=SEED
+        )
+        val_f1 = float(history["val_macro_f1"][best_epoch - 1])
+        rows.append({
+            "widths": "x".join(map(str, cfg["widths"])),
+            "n_layers": len(cfg["widths"]),
+            "n_params": count_params(model),
+            "activation": cfg["activation"],
+            "dropout": cfg["dropout"],
+            "optimizer": cfg["optimizer"],
+            "lr": cfg["lr"],
+            "batch_size": cfg["batch_size"],
+            "weight_decay": cfg["weight_decay"],
+            "label_smoothing": cfg["label_smoothing"],
+            "class_weights": int(cfg["class_weights"]),
+            "val_macro_f1": val_f1,
+            "val_accuracy": float(history["val_acc"][best_epoch - 1]),
+            "best_epoch": best_epoch,
+            "train_time": train_time,
+            "config_key": key,
+        })
+        if len(rows) % 20 == 0:
+            print(f"    {len(rows)}/{n_trials}, лучший val F1 = "
+                  f"{max(r['val_macro_f1'] for r in rows):.4f}")
+    trials = pd.DataFrame(rows).sort_values("val_macro_f1", ascending=False).reset_index(drop=True)
+    trials.to_csv(RES_DIR / "nn_extended_search.csv", index=False, encoding="utf-8-sig")
+
+    # --- стабилизация топа: несколько seed'ов на проверочной части ---
+    top = trials.head(top_k).copy()
+    print(f"  проверка топ-{top_k} конфигураций на {n_stable_seeds} seed'ах...")
+    stable_rows = []
+    for _, r in top.iterrows():
+        cfg = {
+            "widths": [int(v) for v in str(r["widths"]).split("x")],
+            "activation": r["activation"],
+            "dropout": float(r["dropout"]),
+            "optimizer": r["optimizer"],
+            "lr": float(r["lr"]),
+            "batch_size": int(r["batch_size"]),
+            "weight_decay": float(r["weight_decay"]),
+            "label_smoothing": float(r["label_smoothing"]),
+            "class_weights": bool(r["class_weights"]),
+        }
+        f1s = []
+        for s in range(n_stable_seeds):
+            _, h, be, _ = _train_config(
+                cfg, Xtr_s, y_train, Xva_s, y_val, seed=SEED + 200 + s
+            )
+            f1s.append(float(h["val_macro_f1"][be - 1]))
+        stable_rows.append({
+            "config_key": r["config_key"],
+            "widths": r["widths"],
+            "n_params": int(r["n_params"]),
+            "activation": r["activation"],
+            "dropout": float(r["dropout"]),
+            "optimizer": r["optimizer"],
+            "lr": float(r["lr"]),
+            "batch_size": int(r["batch_size"]),
+            "weight_decay": float(r["weight_decay"]),
+            "label_smoothing": float(r["label_smoothing"]),
+            "class_weights": int(r["class_weights"]),
+            "val_f1_search": float(r["val_macro_f1"]),
+            "val_f1_mean": float(np.mean(f1s)),
+            "val_f1_std": float(np.std(f1s)),
+            "val_f1_runs": ";".join(f"{v:.4f}" for v in f1s),
+        })
+    stable = pd.DataFrame(stable_rows).sort_values(
+        ["val_f1_mean", "n_params"], ascending=[False, True]
+    ).reset_index(drop=True)
+    stable.to_csv(RES_DIR / "nn_extended_top.csv", index=False, encoding="utf-8-sig")
+
+    # --- финальная конфигурация: выбор только по проверочной части ---
+    best_row = stable.iloc[0]
+    best_cfg = {
+        "widths": [int(v) for v in str(best_row["widths"]).split("x")],
+        "activation": best_row["activation"],
+        "dropout": float(best_row["dropout"]),
+        "optimizer": best_row["optimizer"],
+        "lr": float(best_row["lr"]),
+        "batch_size": int(best_row["batch_size"]),
+        "weight_decay": float(best_row["weight_decay"]),
+        "label_smoothing": float(best_row["label_smoothing"]),
+        "class_weights": bool(best_row["class_weights"]),
+    }
+    print("  выбрана конфигурация:", _config_key(best_cfg),
+          f"val F1 = {best_row['val_f1_mean']:.4f}")
+
+    # --- финальные запуски и ансамбль (тест — один раз) ---
+    final_rows = []
+    probs = []
+    for s in range(n_final_seeds):
+        seed = SEED + 300 + s
+        model, history, best_epoch, train_time = _train_config(
+            best_cfg, Xtr_s, y_train, Xva_s, y_val, seed=seed, patience=30
+        )
+        prob = mlp_predict_proba(model, Xte_s)
+        probs.append(prob)
+        m = _test_metrics(prob, y_test)
+        m.update({
+            "run": s + 1, "seed": seed, "best_epoch": best_epoch,
+            "train_time": train_time, "n_params": count_params(model),
+        })
+        final_rows.append(m)
+        print(f"    run {s + 1}: test F1 = {m['test_macro_f1']:.4f}")
+    final = pd.DataFrame(final_rows)
+    final.to_csv(RES_DIR / "nn_extended_final_runs.csv", index=False, encoding="utf-8-sig")
+
+    prob_ens = np.mean(probs, axis=0)
+    ens = _test_metrics(prob_ens, y_test)
+    f1s = [m["test_macro_f1"] for m in final_rows]
+    ens.update({
+        "test_macro_f1_mean_runs": float(np.mean(f1s)),
+        "test_macro_f1_std_runs": float(np.std(f1s)),
+        "test_accuracy_mean_runs": float(np.mean([m["test_accuracy"] for m in final_rows])),
+        "n_runs": len(final_rows),
+    })
+
+    # --- рисунок: результаты поиска ---
+    fig, ax = plt.subplots(figsize=(8.2, 4.8))
+    act_colors = {"relu": "#4c72b0", "tanh": "#dd8452", "leaky_relu": "#55a868"}
+    for act in NN_ACTIVATIONS:
+        sub = trials[trials["activation"] == act]
+        if len(sub):
+            ax.scatter(sub["n_params"], sub["val_macro_f1"], s=18 + 55 * sub["dropout"],
+                       alpha=0.7, color=act_colors[act], edgecolors="none",
+                       label=f"{act} ({len(sub)})")
+    ax.axhline(float(trials["val_macro_f1"].max()), color="crimson", ls="--", lw=1.2,
+               label=f"лучший val F1 = {trials['val_macro_f1'].max():.3f}")
+    ax.set_xscale("log")
+    ax.set_xlabel("Число обучаемых параметров (лог. шкала)")
+    ax.set_ylabel("Макро-F1 на проверочной части")
+    ax.set_title(f"Расширенный поиск: {n_trials} конфигураций (цвет — активация, размер — dropout)")
+    ax.legend(fontsize=8)
+    savefig(fig, "16_extended_search.png")
+
+    return {
+        "n_trials": int(n_trials),
+        "search_time_sec": float(time.time() - t_start),
+        "best_config": best_cfg,
+        "best_config_key": _config_key(best_cfg),
+        "best_n_params": int(best_row["n_params"]),
+        "best_val_f1_search": float(best_row["val_f1_search"]),
+        "best_val_f1_mean": float(best_row["val_f1_mean"]),
+        "best_val_f1_std": float(best_row["val_f1_std"]),
+        "top_table": stable,
+        "trials_table": trials,
+        "final_runs": final_rows,
+        "ensemble": ens,
+    }
+
+
+# ----------------------------------------------------------------------------
+# Кросс-валидация и ансамбль лучших конфигураций
+# ----------------------------------------------------------------------------
+
+
+def run_nn_cv_ensemble(
+    X_train, y_train, X_val, y_val, X_test, y_test,
+    trials: pd.DataFrame, baseline_f1: dict,
+    top_k: int = 5, n_folds: int = 5, n_seeds: int = 3,
+    cv_tolerance: float = 0.01,
+) -> dict:
+    """5-кратная CV лучших конфигураций на train+val и ансамбль.
+
+    Конфигурации ранжируются по среднему макро-F1 кросс-валидации; в ансамбль
+    попадают все, что отстают от лучшей не более чем на cv_tolerance. Каждая
+    конфигурация обучается на всей train+val части фиксированное число эпох
+    (медиана лучших эпох по фолдам) с n_seeds инициализациями; вероятности
+    усредняются. Тест используется один раз — для итогового ансамбля.
+    """
+    print(f"  кросс-валидация топ-{top_k} конфигураций ({n_folds} фолдов)...")
+    X_tv = np.vstack([X_train, X_val])
+    y_tv = np.concatenate([y_train, y_val])
+    scaler_tv = StandardScaler().fit(X_tv)
+    Xtv = scaler_tv.transform(X_tv)
+    Xte = scaler_tv.transform(X_test)
+
+    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=SEED)
+    folds = list(skf.split(Xtv, y_tv))
+
+    top = trials.head(top_k).reset_index(drop=True)
+    cv_rows = []
+    for rank, r in top.iterrows():
+        cfg = {
+            "widths": [int(v) for v in str(r["widths"]).split("x")],
+            "activation": r["activation"],
+            "dropout": float(r["dropout"]),
+            "optimizer": r["optimizer"],
+            "lr": float(r["lr"]),
+            "batch_size": int(r["batch_size"]),
+            "weight_decay": float(r["weight_decay"]),
+            "label_smoothing": float(r["label_smoothing"]),
+            "class_weights": bool(r["class_weights"]),
+        }
+        scores, epochs = [], []
+        for f, (tr_idx, va_idx) in enumerate(folds):
+            model = MLP(
+                N_FEATURES, N_CLASSES, cfg["widths"],
+                activation=cfg["activation"], dropout=cfg["dropout"],
+            ).to(DEVICE)
+            weights = _balanced_class_weights(y_tv[tr_idx]) if cfg["class_weights"] else None
+            h, be, _ = train_mlp(
+                model, Xtv[tr_idx], y_tv[tr_idx], Xtv[va_idx], y_tv[va_idx],
+                optimizer_name=cfg["optimizer"], lr=cfg["lr"],
+                batch_size=cfg["batch_size"], weight_decay=cfg["weight_decay"],
+                max_epochs=250, patience=25, seed=SEED + 600 + 10 * rank + f,
+                label_smoothing=cfg["label_smoothing"], class_weights=weights,
+                monitor="f1",
+            )
+            scores.append(float(h["val_macro_f1"][be - 1]))
+            epochs.append(int(be))
+        cv_rows.append({
+            "rank_search": rank + 1,
+            "widths": r["widths"],
+            "n_params": int(r["n_params"]),
+            "activation": cfg["activation"],
+            "dropout": cfg["dropout"],
+            "optimizer": cfg["optimizer"],
+            "lr": cfg["lr"],
+            "batch_size": cfg["batch_size"],
+            "weight_decay": cfg["weight_decay"],
+            "label_smoothing": cfg["label_smoothing"],
+            "class_weights": int(cfg["class_weights"]),
+            "val_f1_search": float(r["val_macro_f1"]),
+            "cv_f1_mean": float(np.mean(scores)),
+            "cv_f1_std": float(np.std(scores)),
+            "cv_f1_runs": ";".join(f"{v:.4f}" for v in scores),
+            "epochs_median": int(np.median(epochs)),
+        })
+        print(f"    #{rank + 1}: CV F1 = {np.mean(scores):.4f} ± {np.std(scores):.4f}, "
+              f"эпох ~{int(np.median(epochs))}")
+    cv = pd.DataFrame(cv_rows).sort_values(
+        ["cv_f1_mean", "n_params"], ascending=[False, True]
+    ).reset_index(drop=True)
+    cv.to_csv(RES_DIR / "nn_extended_cv.csv", index=False, encoding="utf-8-sig")
+
+    best_cv = float(cv.iloc[0]["cv_f1_mean"])
+    chosen = cv[cv["cv_f1_mean"] >= best_cv - cv_tolerance].reset_index(drop=True)
+    print(f"  в ансамбль отобрано конфигураций: {len(chosen)} "
+          f"(порог CV F1 ≥ {best_cv - cv_tolerance:.4f})")
+
+    # --- финальное обучение на train+val и ансамбль ---
+    all_probs, indiv_rows, per_config = [], [], []
+    for ci, row in chosen.iterrows():
+        cfg = {
+            "widths": [int(v) for v in str(row["widths"]).split("x")],
+            "activation": row["activation"],
+            "dropout": float(row["dropout"]),
+            "optimizer": row["optimizer"],
+            "lr": float(row["lr"]),
+            "batch_size": int(row["batch_size"]),
+            "weight_decay": float(row["weight_decay"]),
+            "label_smoothing": float(row["label_smoothing"]),
+            "class_weights": bool(row["class_weights"]),
+        }
+        n_epochs = max(int(row["epochs_median"]), 10)
+        probs_cfg = []
+        for s in range(n_seeds):
+            model = MLP(
+                N_FEATURES, N_CLASSES, cfg["widths"],
+                activation=cfg["activation"], dropout=cfg["dropout"],
+            ).to(DEVICE)
+            weights = _balanced_class_weights(y_tv) if cfg["class_weights"] else None
+            train_mlp(
+                model, Xtv, y_tv, Xtv[:256], y_tv[:256],
+                optimizer_name=cfg["optimizer"], lr=cfg["lr"],
+                batch_size=cfg["batch_size"], weight_decay=cfg["weight_decay"],
+                max_epochs=n_epochs, patience=n_epochs + 5,
+                seed=SEED + 700 + 10 * ci + s,
+                label_smoothing=cfg["label_smoothing"], class_weights=weights,
+                monitor="loss", restore_best=False,
+            )
+            prob = mlp_predict_proba(model, Xte)
+            probs_cfg.append(prob)
+            all_probs.append(prob)
+            m = _test_metrics(prob, y_test)
+            m.update({"config": int(ci + 1), "seed": int(SEED + 700 + 10 * ci + s),
+                      "n_epochs": n_epochs, "n_params": int(row["n_params"])})
+            indiv_rows.append(m)
+        prob_cfg = np.mean(probs_cfg, axis=0)
+        per_config.append({
+            "config": int(ci + 1),
+            "widths": row["widths"],
+            "n_params": int(row["n_params"]),
+            "test_macro_f1": float(f1_score(y_test, prob_cfg.argmax(1), average="macro")),
+            "test_accuracy": float((prob_cfg.argmax(1) == y_test).mean()),
+        })
+    indiv = pd.DataFrame(indiv_rows)
+    indiv.to_csv(RES_DIR / "nn_extended_final_runs.csv", index=False, encoding="utf-8-sig")
+    cfg_table = pd.DataFrame(per_config)
+
+    prob_ens = np.mean(all_probs, axis=0)
+    ens = _test_metrics(prob_ens, y_test)
+    singles = [m["test_macro_f1"] for m in indiv_rows]
+    ens.update({
+        "n_configs": int(len(chosen)),
+        "n_models": int(len(all_probs)),
+        "single_f1_mean": float(np.mean(singles)),
+        "single_f1_std": float(np.std(singles)),
+        "single_accuracy_mean": float(np.mean([m["test_accuracy"] for m in indiv_rows])),
+        "best_cv_f1": best_cv,
+        "cv_threshold": float(best_cv - cv_tolerance),
+    })
+
+    # --- рисунок: итоговое сравнение на тесте ---
+    names = ["Логрегрессия", "Случайный лес", "Бустинг",
+             "MLP базовый", "MLP расширенный (одиночные)", "MLP ансамбль"]
+    values = [
+        baseline_f1["logreg"], baseline_f1["rf"], baseline_f1["gb"],
+        baseline_f1["mlp_base"], float(np.mean(singles)), ens["test_macro_f1"],
+    ]
+    colors = ["#8c8c8c", "#55a868", "#4c72b0", "#c44e52", "#dd8452", "#8172b3"]
+    fig, ax = plt.subplots(figsize=(9.2, 4.8))
+    bars = ax.bar(range(len(names)), values, color=colors, width=0.62)
+    ax.set_xticks(range(len(names)))
+    ax.set_xticklabels(names, rotation=18, ha="right", fontsize=8)
+    ax.set_ylabel("Макро-F1 на отложенном тесте")
+    ax.set_ylim(0.65, 0.84)
+    ax.set_title("Итог борьбы за точность: широкая настройка и ансамбль MLP")
+    for b, v in zip(bars, values):
+        ax.text(b.get_x() + b.get_width() / 2, v + 0.004, f"{v:.3f}",
+                ha="center", fontsize=8)
+    savefig(fig, "17_extended_final_comparison.png")
+
+    return {
+        "cv_table": cv,
+        "chosen_table": chosen,
+        "per_config": cfg_table,
+        "final_runs": indiv_rows,
+        "ensemble": ens,
+        "best_cv_f1": best_cv,
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -772,6 +1245,31 @@ def main():
     best_model_metrics = run_metrics[best_run]
     best_history = run_histories[best_run]
 
+    # ---- Расширенный поиск гиперпараметров и ансамбль ----
+    print("\nРасширенный поиск гиперпараметров MLP...")
+    ext_search = run_extended_nn_search(
+        Xtr_s, y_train, Xva_s, y_val, Xte_s, y_test,
+        n_trials=150, top_k=5, n_stable_seeds=3, n_final_seeds=3,
+    )
+    baseline_f1 = {
+        "logreg": next(r for r in all_results
+                       if r["model"] == "Логистическая регрессия")["test_macro_f1"],
+        "rf": next(r for r in all_results
+                   if r["model"] == "Случайный лес")["test_macro_f1"],
+        "gb": next(r for r in all_results
+                   if r["model"] == "Градиентный бустинг (HistGB)")["test_macro_f1"],
+        "mlp_base": float(best_model_metrics["test_macro_f1"]),
+    }
+    ext_cv = run_nn_cv_ensemble(
+        X_train, y_train, X_val, y_val, X_test, y_test,
+        trials=ext_search["trials_table"], baseline_f1=baseline_f1,
+        top_k=5, n_folds=5, n_seeds=3,
+    )
+    ens = ext_cv["ensemble"]
+    print(f"  ансамбль ({ens['n_configs']} конфиг. × 3 seed): "
+          f"test F1 = {ens['test_macro_f1']:.4f}, accuracy = {ens['test_accuracy']:.4f}, "
+          f"balanced = {ens['test_balanced_accuracy']:.4f}")
+
     # ---- Предметные графики для лучшей модели ----
     # лучшая модель уже обучена в цикле 5 запусков (seed = SEED + 100 + best_run),
     # поэтому дообучаем такой же сетью с тем же seed — веса воспроизводятся
@@ -855,6 +1353,26 @@ def main():
         "f1_std": float(np.std(f1s)),
         "control": control,
         "physics_prior": phys_results,
+        "extended_search": {
+            "n_trials": int(ext_search["n_trials"]),
+            "search_time_sec": float(ext_search["search_time_sec"]),
+            "best_config_key": ext_search["best_config_key"],
+            "best_val_f1_search": float(ext_search["best_val_f1_search"]),
+            "best_val_f1_mean": float(ext_search["best_val_f1_mean"]),
+            "best_val_f1_std": float(ext_search["best_val_f1_std"]),
+            "cv_table": ext_cv["cv_table"].round(4).to_dict(orient="records"),
+            "n_configs_in_ensemble": int(ens["n_configs"]),
+            "n_models_in_ensemble": int(ens["n_models"]),
+            "single_f1_mean": float(ens["single_f1_mean"]),
+            "single_f1_std": float(ens["single_f1_std"]),
+            "ensemble": {
+                "test_macro_f1": float(ens["test_macro_f1"]),
+                "test_accuracy": float(ens["test_accuracy"]),
+                "test_balanced_accuracy": float(ens["test_balanced_accuracy"]),
+                "test_macro_roc_auc_ovr": float(ens["test_macro_roc_auc_ovr"]),
+                "test_f1_per_class": [float(v) for v in ens["test_f1_per_class"]],
+            },
+        },
     }
     (RES_DIR / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"

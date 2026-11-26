@@ -906,6 +906,191 @@ def run_expanding_window(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ----------------------------------------------------------------------------
+# Логарифмическое преобразование целевой величины (по замечанию руководителя)
+# ----------------------------------------------------------------------------
+
+
+def _log_fit_predict(make_fn, alpha, X_train, y_train, X_pred, use_smearing: bool = True):
+    """Обучение на ln(CO) и возврат прогноза в мг/м³.
+
+    Поправка на смещение — оценка Дюана (smearing): среднее exp(остатков)
+    по обучающей выборке; обратное преобразование exp даёт медиану, а не
+    среднее, поэтому без поправки прогноз систематически занижен.
+    """
+    model = make_fn(alpha).fit(X_train, np.log(y_train))
+    pred = np.exp(model.predict(X_pred))
+    smearing = 1.0
+    if use_smearing:
+        resid = np.log(np.asarray(y_train, dtype=float)) - model.predict(X_train)
+        smearing = float(np.mean(np.exp(resid)))
+        pred = pred * smearing
+    return pred, smearing
+
+
+def run_log_target_experiment(df: pd.DataFrame) -> dict:
+    """Сравнение прямой и логарифмической цели на физических признаках."""
+    train_mask = df["Year"] <= TEST_YEAR - 1
+    test_mask = df["Year"] == TEST_YEAR
+    X = df[FEATURES]
+    y = df[TARGET]
+    groups = df.loc[train_mask, "Year"].values
+
+    X_train, y_train = X.iloc[train_mask.values], y.iloc[train_mask.values]
+    X_test, y_test = X.iloc[test_mask.values], y.iloc[test_mask.values]
+
+    alphas = np.logspace(-3, 4, 15)
+    direct_alpha, _, _ = best_alpha_by_cv(make_phys_ridge, alphas, X_train, y_train, groups)
+
+    cv = GroupKFold(n_splits=len(np.unique(groups)))
+    cv_splits = list(cv.split(X_train, y_train, groups))
+
+    # α для лог-модели подбирается по ошибке в исходных единицах (мг/м³),
+    # а не в логарифмических: сравнивать модели нужно в одной шкале.
+    log_scores = []
+    for a in alphas:
+        fold_rmse = []
+        for tr_idx, va_idx in cv_splits:
+            pred, _ = _log_fit_predict(
+                make_phys_ridge, a,
+                X_train.iloc[tr_idx], y_train.iloc[tr_idx], X_train.iloc[va_idx],
+            )
+            fold_rmse.append(float(np.sqrt(mean_squared_error(y_train.iloc[va_idx], pred))))
+        log_scores.append((a, float(np.mean(fold_rmse))))
+    log_alpha = min(log_scores, key=lambda t: t[1])[0]
+
+    rows = []
+    detailed = {}
+
+    # 1) прямая цель — та же постановка, что и в основном сравнении
+    res_direct = evaluate(make_phys_ridge(direct_alpha), X_train, y_train, groups, X_test, y_test)
+    detailed["direct"] = res_direct
+    rows.append(
+        {
+            "model": "Прямая цель",
+            "alpha": direct_alpha,
+            "smearing": 1.0,
+            "train_MAE": res_direct["train"]["MAE"],
+            "train_RMSE": res_direct["train"]["RMSE"],
+            "train_R2": res_direct["train"]["R2"],
+            "cv_MAE": res_direct["cv"]["MAE"],
+            "cv_RMSE": res_direct["cv"]["RMSE"],
+            "cv_R2": res_direct["cv"]["R2"],
+            "test_MAE": res_direct["test"]["MAE"],
+            "test_RMSE": res_direct["test"]["RMSE"],
+            "test_R2": res_direct["test"]["R2"],
+        }
+    )
+
+    # 2) ln(CO) без поправки и 3) ln(CO) с поправкой на смещение
+    for label, smear in [("ln CO", False), ("ln CO + поправка", True)]:
+        pred_train, s = _log_fit_predict(
+            make_phys_ridge, log_alpha, X_train, y_train, X_train, use_smearing=smear
+        )
+        pred_test, _ = _log_fit_predict(
+            make_phys_ridge, log_alpha, X_train, y_train, X_test, use_smearing=smear
+        )
+        oof = np.full(len(y_train), np.nan)
+        for tr_idx, va_idx in cv_splits:
+            oof[va_idx], _ = _log_fit_predict(
+                make_phys_ridge, log_alpha,
+                X_train.iloc[tr_idx], y_train.iloc[tr_idx], X_train.iloc[va_idx],
+                use_smearing=smear,
+            )
+        m_train = metrics(y_train, pred_train)
+        m_cv = metrics(y_train, oof)
+        m_test = metrics(y_test, pred_test)
+        detailed[label] = {"test_pred": pred_test, "oof": oof, "smearing": s}
+        rows.append(
+            {
+                "model": label,
+                "alpha": log_alpha,
+                "smearing": s,
+                "train_MAE": m_train["MAE"],
+                "train_RMSE": m_train["RMSE"],
+                "train_R2": m_train["R2"],
+                "cv_MAE": m_cv["MAE"],
+                "cv_RMSE": m_cv["RMSE"],
+                "cv_R2": m_cv["R2"],
+                "test_MAE": m_test["MAE"],
+                "test_RMSE": m_test["RMSE"],
+                "test_R2": m_test["R2"],
+            }
+        )
+
+    table = pd.DataFrame(rows)
+    table.to_csv(RES_DIR / "log_target_comparison.csv", index=False, encoding="utf-8-sig")
+
+    # Проверка на расширяющемся окне: обе постановки на одних и тех же годах
+    years = df["Year"].values
+    win_rows = []
+    for test_year in range(2012, TEST_YEAR + 1):
+        tr_m = years < test_year
+        te_m = years == test_year
+        p_direct = make_phys_ridge(direct_alpha).fit(X[tr_m], y[tr_m]).predict(X[te_m])
+        p_log, s = _log_fit_predict(
+            make_phys_ridge, log_alpha, X[tr_m], y[tr_m], X[te_m], use_smearing=True
+        )
+        win_rows.append(
+            {
+                "test_year": test_year,
+                "direct_MAE": float(mean_absolute_error(y[te_m], p_direct)),
+                "direct_RMSE": float(np.sqrt(mean_squared_error(y[te_m], p_direct))),
+                "log_MAE": float(mean_absolute_error(y[te_m], p_log)),
+                "log_RMSE": float(np.sqrt(mean_squared_error(y[te_m], p_log))),
+                "smearing": s,
+            }
+        )
+    window = pd.DataFrame(win_rows)
+    window.to_csv(RES_DIR / "log_target_expanding.csv", index=False, encoding="utf-8-sig")
+
+    # Рисунок: прогнозы в логарифмических координатах и ошибка по годам
+    fig, axes = plt.subplots(2, 1, figsize=(7.6, 7.2))
+
+    ax = axes[0]
+    ax.scatter(y_test, detailed["direct"]["test_pred"], s=6, alpha=0.25,
+               color="steelblue", edgecolors="none", label="прямая цель")
+    ax.scatter(y_test, detailed["ln CO + поправка"]["test_pred"], s=6, alpha=0.25,
+               color="darkorange", edgecolors="none", label="ln CO + поправка")
+    lim = [min(y_test.min(), 0.2), y_test.max() * 1.15]
+    ax.plot(lim, lim, color="crimson", lw=1.6, label="y = x")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(lim)
+    ax.set_ylim(lim)
+    ax.set_xlabel("Измеренное CO, мг/м³")
+    ax.set_ylabel("Предсказанное CO, мг/м³")
+    ax.set_title(f"Измеренное — предсказанное (лог. шкала), тест {TEST_YEAR}")
+    ax.legend(fontsize=9)
+
+    ax = axes[1]
+    xpos = np.arange(len(window))
+    ax.bar(xpos - 0.19, window["direct_RMSE"], width=0.38, color="steelblue",
+           label="прямая цель")
+    ax.bar(xpos + 0.19, window["log_RMSE"], width=0.38, color="darkorange",
+           label="ln CO + поправка")
+    ax.set_xticks(xpos)
+    ax.set_xticklabels(window["test_year"])
+    ax.set_xlabel("Тестовый год (обучение — все предыдущие годы)")
+    ax.set_ylabel("RMSE, мг/м³")
+    ax.set_title("Расширяющееся окно: RMSE двух постановок")
+    ax.legend(fontsize=9)
+
+    fig.savefig(FIG_DIR / "12_log_target_comparison.png")
+    plt.close(fig)
+
+    def row_of(name: str) -> dict:
+        return table.loc[table["model"] == name].iloc[0].to_dict()
+
+    return {
+        "table": table,
+        "window": window,
+        "direct": row_of("Прямая цель"),
+        "log": row_of("ln CO"),
+        "log_smearing": row_of("ln CO + поправка"),
+    }
+
+
+# ----------------------------------------------------------------------------
 # Проверка гипотез
 # ----------------------------------------------------------------------------
 
@@ -1018,6 +1203,10 @@ def main():
     print("Расширяющееся окно...")
     expanding = run_expanding_window(df)
 
+    print("Логарифмическое преобразование цели...")
+    log_exp = run_log_target_experiment(df)
+    print(log_exp["table"][["model", "cv_RMSE", "test_MAE", "test_RMSE", "test_R2"]].to_string(index=False))
+
     print("Проверка гипотез...")
     hypotheses = build_hypothesis_table(
         eda, model_table, phys_infer, phys_summary, raw_summary
@@ -1049,6 +1238,23 @@ def main():
             model_table.loc[model_table["test_RMSE"].idxmin(), "test_R2"]
         ),
         "residual_checks": checks.to_dict(orient="records"),
+        "log_target": {
+            "direct_alpha": float(log_exp["direct"]["alpha"]),
+            "log_alpha": float(log_exp["log"]["alpha"]),
+            "smearing": float(log_exp["log_smearing"]["smearing"]),
+            "direct_test_MAE": float(log_exp["direct"]["test_MAE"]),
+            "direct_test_RMSE": float(log_exp["direct"]["test_RMSE"]),
+            "direct_test_R2": float(log_exp["direct"]["test_R2"]),
+            "log_test_MAE": float(log_exp["log"]["test_MAE"]),
+            "log_test_RMSE": float(log_exp["log"]["test_RMSE"]),
+            "log_test_R2": float(log_exp["log"]["test_R2"]),
+            "log_smearing_test_MAE": float(log_exp["log_smearing"]["test_MAE"]),
+            "log_smearing_test_RMSE": float(log_exp["log_smearing"]["test_RMSE"]),
+            "log_smearing_test_R2": float(log_exp["log_smearing"]["test_R2"]),
+            "log_smearing_cv_RMSE": float(log_exp["log_smearing"]["cv_RMSE"]),
+            "direct_cv_RMSE": float(log_exp["direct"]["cv_RMSE"]),
+            "best_overall_by_test_rmse": "Физические признаки, Ridge (ln CO + поправка)",
+        },
     }
     (RES_DIR / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"

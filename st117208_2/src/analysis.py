@@ -67,6 +67,7 @@ FIG_DIR.mkdir(exist_ok=True)
 RES_DIR.mkdir(exist_ok=True)
 
 RANDOM_STATE = 42
+TARGET_RECALL = 0.95
 np.random.seed(RANDOM_STATE)
 
 FEATURE_NAMES = [
@@ -549,6 +550,169 @@ def plot_feature_importance(final_model, X_test, y_test, fname):
 
 
 # ----------------------------------------------------------------------------
+# Сравнение моделей при одинаковой полноте
+# ----------------------------------------------------------------------------
+
+
+def equal_recall_point(y_true, y_score, target: float = TARGET_RECALL) -> dict:
+    """Рабочая точка с одинаковой полнотой у всех моделей.
+
+    Полнота фиксируется на минимальном достижимом уровне не ниже target:
+    захватывается ``ceil(target * n_pos)`` пульсаров — у всех моделей это
+    одно и то же число, поэтому сравнение идёт при равной полноте.
+
+    Кандидаты упорядочиваются по убыванию оценки. Если на границе нужного
+    числа пульсаров оказывается группа объектов с одинаковой оценкой (так
+    бывает у kNN, дерева и заглушки), внутри группы выбирается случайная
+    доля — в среднем это и есть число кандидатов, которое придётся
+    просмотреть. Для непрерывных оценок группа состоит из одного объекта,
+    и результат совпадает с обычным порогом.
+    """
+    y_true = np.asarray(y_true)
+    y_score = np.asarray(y_score)
+    n_pos = int((y_true == 1).sum())
+    need = int(np.ceil(target * n_pos))
+
+    order = np.argsort(-y_score, kind="mergesort")
+    ys, ss = y_true[order], y_score[order]
+
+    cum_pos = 0
+    cum_n = 0
+    i = 0
+    n = len(ss)
+    while i < n:
+        j = i
+        while j < n and ss[j] == ss[i]:
+            j += 1
+        g_pos = int(ys[i:j].sum())
+        g_n = j - i
+        if cum_pos + g_pos >= need:
+            frac = (need - cum_pos) / g_pos if g_pos else 0.0
+            tp = need
+            reviewed = cum_n + frac * g_n
+            fp = reviewed - tp
+            return {
+                "threshold": float(ss[i]),
+                "recall": float(tp / n_pos) if n_pos else 0.0,
+                "precision": float(tp / reviewed) if reviewed else 0.0,
+                "tp": tp,
+                "fp": float(fp),
+                "reviewed": float(reviewed),
+                "reviewed_share": float(reviewed / len(y_true)),
+                "fp_per_1000_reviewed": float(1000 * fp / reviewed) if reviewed else 0.0,
+                "tie_group": g_n,
+                "tie_fraction": float(frac),
+            }
+        cum_pos += g_pos
+        cum_n += g_n
+        i = j
+    return None
+
+
+def metrics_at_threshold(y_true, y_score, threshold: float) -> dict:
+    """Полнота, точность и число ложных кандидатов при заданном пороге."""
+    y_true = np.asarray(y_true)
+    y_pred = (np.asarray(y_score) >= threshold).astype(int)
+    tp = int(((y_pred == 1) & (y_true == 1)).sum())
+    fp = int(((y_pred == 1) & (y_true == 0)).sum())
+    fn = int(((y_pred == 0) & (y_true == 1)).sum())
+    return {
+        "threshold": float(threshold),
+        "recall": float(tp / (tp + fn)) if (tp + fn) else 0.0,
+        "precision": float(tp / (tp + fp)) if (tp + fp) else 0.0,
+        "fp": fp,
+        "tp": tp,
+        "reviewed": tp + fp,
+    }
+
+
+def best_f1_threshold(y_true, y_score) -> float:
+    precision, recall, thresholds = precision_recall_curve(y_true, y_score)
+    f1 = 2 * precision * recall / (precision + recall + 1e-12)
+    return float(thresholds[int(np.argmax(f1[:-1]))])
+
+
+def run_equal_recall_analysis(X_train, y_train, X_test, y_test, models: dict,
+                              target: float = TARGET_RECALL):
+    """Сравнение моделей при строго одинаковой полноте положительного класса.
+
+    У всех моделей захватывается одно и то же число пульсаров
+    (ceil(target * n_pos)), поэтому полнота одинакова. Для каждой модели
+    считается, сколько кандидатов всего и сколько ложных (FP) придётся
+    просмотреть. Дополнительно сохраняется число FP при пороге 0,5 и при
+    пороге максимума F1 — чтобы показать рост цены при повышении полноты.
+    """
+    rows = []
+    for name, model in models.items():
+        est = clone(model)
+        est.fit(X_train, y_train)
+        score = est.predict_proba(X_test)[:, 1]
+
+        point = equal_recall_point(y_test, score, target)
+        if point is None:
+            print(f"  [warn] {name}: полнота {target} недостижима")
+            continue
+
+        at_half = metrics_at_threshold(y_test, score, 0.5)
+        thr_f1 = best_f1_threshold(y_test, score)
+        at_f1 = metrics_at_threshold(y_test, score, thr_f1)
+
+        reviewed_rounded = int(round(point["reviewed"]))
+        fp_rounded = reviewed_rounded - int(point["tp"])
+
+        rows.append({
+            "model": name,
+            "threshold": point["threshold"],
+            "recall": point["recall"],
+            "precision": point["precision"],
+            "tp": point["tp"],
+            "fp": point["fp"],
+            "reviewed": point["reviewed"],
+            "reviewed_rounded": reviewed_rounded,
+            "fp_rounded": fp_rounded,
+            "reviewed_share": point["reviewed_share"],
+            "fp_per_1000_reviewed": point["fp_per_1000_reviewed"],
+            "tie_group": point["tie_group"],
+            "tie_fraction": point["tie_fraction"],
+            "fp_at_0_5": at_half["fp"],
+            "recall_at_0_5": at_half["recall"],
+            "f1_threshold": thr_f1,
+            "fp_at_f1": at_f1["fp"],
+            "recall_at_f1": at_f1["recall"],
+        })
+
+    table = pd.DataFrame(rows).sort_values("fp").reset_index(drop=True)
+    table.to_csv(RES_DIR / "equal_recall_095.csv", index=False, encoding="utf-8-sig")
+    table.to_markdown(RES_DIR / "equal_recall_095.md", index=False, floatfmt=".4f")
+
+    # Рисунок: число бесполезных кандидатов при фиксированной полноте
+    fig, ax = plt.subplots(figsize=(8.8, 3.2))
+    ypos = np.arange(len(table))
+    colors = ["#dd8452" if m == "Градиентный бустинг" else "#4c72b0" for m in table["model"]]
+    bars = ax.barh(ypos, table["fp_rounded"], color=colors, height=0.62)
+    ax.set_yticks(ypos)
+    ax.set_yticklabels(table["model"], fontsize=9)
+    ax.set_xscale("log")
+    fp_min = max(table["fp_rounded"].min() * 0.65, 100)
+    fp_max = table["fp_rounded"].max() * 1.8
+    ax.set_xlim(fp_min, fp_max)
+    ax.set_xticks([500, 1000, 2000, 5000])
+    ax.set_xticklabels(["500", "1000", "2000", "5000"])
+    ax.minorticks_off()
+    ax.invert_yaxis()
+    ax.set_xlabel("Число ложных кандидатов (FP), логарифмическая шкала")
+    ax.set_title("Бесполезные кандидаты при полноте "
+                 + f"{table['recall'].iloc[0]:.3f}".replace(".", ",") + " (тест)")
+    for b, v in zip(bars, table["fp_rounded"]):
+        ax.annotate(f"{v:,}".replace(",", " "), (v, b.get_y() + b.get_height() / 2),
+                    xytext=(4, 0), textcoords="offset points", va="center", fontsize=8)
+    ax.grid(axis="y", visible=False)
+    savefig(fig, "17_equal_recall_fp.png")
+
+    return table
+
+
+# ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
 
@@ -632,6 +796,18 @@ def main():
     plot_confusion_matrix(cm_final_norm, best_name, "13_final_confusion_matrix.png")
     plot_metrics_vs_threshold(best_name, y_test, y_score_final)
     plot_feature_importance(final_model, X_test, y_test, "16_feature_importance.png")
+
+    print(f"\nСравнение моделей при полноте {TARGET_RECALL:.2f}...")
+    equal_recall_models = {name: search.best_estimator_ for name, search in searches.items()}
+    equal_recall_models["Решающее дерево"] = DecisionTreeClassifier(random_state=RANDOM_STATE)
+    equal_recall_models["Dummy (stratified)"] = DummyClassifier(
+        strategy="stratified", random_state=RANDOM_STATE
+    )
+    equal_recall_table = run_equal_recall_analysis(
+        X_train, y_train, X_test, y_test, equal_recall_models, TARGET_RECALL
+    )
+    print(equal_recall_table[["model", "threshold", "recall", "precision", "fp", "reviewed"]]
+          .to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
     summary_for_json = {
         "n_objects": int(len(X)), "n_features": int(X.shape[1]),
