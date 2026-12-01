@@ -1,0 +1,178 @@
+[
+  {
+    "file": "97.mat",
+    "cls": 0,
+    "load": 0,
+    "rpm": 1796.0,
+    "fs": 48000,
+    "key": "X097_DE_time",
+    "n_samples_12k": 60985,
+    "sha256": "16bf48babcf1c7ac224bc1a81cd9eafdb27e42d5cf559761907e067e8eeadf3c",
+    "size_bytes": 3903344
+  },
+  {
+    "file": "98.mat",
+    "cls": 0,
+    "load": 1,
+    "rpm": 1772.0,
+    "fs": 48000,
+    "key": "X098_DE_time",
+    "n_samples_12k": 120976,
+    "sha256": "37e6612c05e65c415dcfa2ab27a3fda648a5863160fa898b884a14743044e045",
+    "size_bytes": 7742720
+  },
+  {
+    "file": "99.mat",
+    "cls": 0,
+    "load": 2,
+    "rpm": 1750.0,
+    "fs": 48000,
+    "key": "X099_DE_time",
+    "n_samples_12k": 121266,
+    "sha256": "4b97e6b5361f45efb6951dc3b1aebcdb3b89cb69d0f96d6f5c297dd9f45eee75",
+    "size_bytes": 15503928
+  },
+  {
+    "file": "100.mat",
+    "cls": 0,
+    "load": 3,
+    "rpm": 1725.0,
+    "fs": 48000,
+    "key": "X100_DE_time",
+    "n_samples_12k": 121411,
+    "sha256": "88a5990cb541320e91505a1d72139e1993500ffe6e292a451011667f4138ca78",
+    "size_bytes": 7770624
+  },
+  {
+    "file": "209.mat",
+    "cls": 1,
+    "load": 0,
+    "rpm": 1797.0,
+    "fs": 12000,
+    "key": "X209_DE_time",
+    "n_samples_12k": 122136,
+    "sha256": "9f723d6d9d2eba714c6dc50f99321dffa73d8b1e4d3605675b2c2251511eff80",
+    "size_bytes": 2931672
+  },
+  {
+    "file": "210.mat",
+    "cls": 1,
+    "load": 1,
+    "rpm": 1774.0,
+    "fs": 12000,
+    "key": "X210_DE_time",
+    "n_samples_12k": 121556,
+    "sha256": "596692397e77e129a00f7b7a61c4c3ffd6c7a59979b89039e7f70a7431cce1c7",
+    "size_bytes": 2917752
+  },
+  {
+    "file": "211.mat",
+    "cls": 1,
+    "load": 2,
+    "rpm": 1752.0,
+    "fs": 12000,
+    "key": "X211_DE_time",
+    "n_samples_12k": 121846,
+    "sha256": "8296a02ee489c2d16cbd9fc278ca2e29b22475cec70ebe840558c78b6b743dc1",
+    "size_bytes": 2924712
+  },
+  {
+    "file": "212.mat",
+    "cls": 1,
+    "load": 3,
+    "rpm": 1728.0,
+    "fs": 12000,
+    "key": "X212_DE_time",
+    "n_samples_12k": 121991,
+    "sha256": "bfe13761f545a26b217db897a12d27e16fec74306aa86ade8dbdc8ebe587c253",
+    "size_bytes": 2928192
+  },
+  {
+    "file": "222.mat",
+    "cls": 3,
+    "load": 0,
+    "rpm": 1796.0,
+    "fs": 12000,
+    "key": "X222_DE_time",
+    "n_samples_12k": 121991,
+    "sha256": "fcc0ee740fa123b1f4683f555458891719efb2857afd9fdee63e8fde0ed14469",
+    "size_bytes": 2928192
+  },
+  {
+    "file": "223.mat",
+    "cls": 3,
+    "load": 1,
+    "rpm": 1774.0,
+    "fs": 12000,
+    "key": "X223_DE_time",
+    "n_samples_12k": 121701,
+    "sha256": "7287410fd2217e3b332c5ab4732a68963be046d7d17bd40efa41cabe6a0514e5",
+    "size_bytes": 2921232
+  },
+  {
+    "file": "224.mat",
+    "cls": 3,
+    "load": 2,
+    "rpm": 1754.0,
+    "fs": 12000,
+    "key": "X224_DE_time",
+    "n_samples_12k": 122136,
+    "sha256": "8a16894c2ff4d6bcdb9f4c345c0d5f13737b3bd6d15015d6b566c86e7a3ee7b7",
+    "size_bytes": 2931672
+  },
+  {
+    "file": "225.mat",
+    "cls": 3,
+    "load": 3,
+    "rpm": 1729.0,
+    "fs": 12000,
+    "key": "X225_DE_time",
+    "n_samples_12k": 122136,
+    "sha256": "ece92fa141af03473fdfca80d00d9112472a20340224514e79979c6ddc97a6cf",
+    "size_bytes": 2931672
+  },
+  {
+    "file": "234.mat",
+    "cls": 2,
+    "load": 0,
+    "rpm": 1796.0,
+    "fs": 12000,
+    "key": "X234_DE_time",
+    "n_samples_12k": 122426,
+    "sha256": "ebcbdb96612e8085bbdbf81f0e5e8e8a8d1a693d1ec559c4894f7792771aa9b2",
+    "size_bytes": 2938632
+  },
+  {
+    "file": "235.mat",
+    "cls": 2,
+    "load": 1,
+    "rpm": 1771.0,
+    "fs": 12000,
+    "key": "X235_DE_time",
+    "n_samples_12k": 121991,
+    "sha256": "667e4bf1f213f92d10dca71d494ad002d8fd22bfd8004b31a4c71ccf0d764b66",
+    "size_bytes": 2928192
+  },
+  {
+    "file": "236.mat",
+    "cls": 2,
+    "load": 2,
+    "rpm": 1748.0,
+    "fs": 12000,
+    "key": "X236_DE_time",
+    "n_samples_12k": 122281,
+    "sha256": "c411d6d9826cba8073430555dc833e05fcbe4c38535f3eb7f03c525ea6797589",
+    "size_bytes": 2935152
+  },
+  {
+    "file": "237.mat",
+    "cls": 2,
+    "load": 3,
+    "rpm": 1721.0,
+    "fs": 12000,
+    "key": "X237_DE_time",
+    "n_samples_12k": 121991,
+    "sha256": "233d1edb2daa963658369119e389e30f02aca551dd7bb028ab33e7ba63edfd20",
+    "size_bytes": 2928192
+  }
+]

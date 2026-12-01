@@ -1,0 +1,17 @@
+model,load,macro_f1,macro_f1_std
+resnet,0,1.0,0.0
+resnet,1,1.0,0.0
+resnet,2,1.0,0.0
+resnet,3,1.0,0.0
+plain,0,1.0,0.0
+plain,1,1.0,0.0
+plain,2,1.0,0.0
+plain,3,1.0,0.0
+features_lr,0,0.995999743983615,0.0
+features_lr,1,1.0,0.0
+features_lr,2,1.0,0.0
+features_lr,3,0.9939991358755661,0.0
+resnet_ensemble,0,1.0,0.0
+resnet_ensemble,1,1.0,0.0
+resnet_ensemble,2,1.0,0.0
+resnet_ensemble,3,1.0,0.0

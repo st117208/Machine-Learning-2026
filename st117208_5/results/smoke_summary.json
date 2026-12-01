@@ -1,0 +1,14 @@
+{
+  "n_windows": 191,
+  "n_train": 95,
+  "n_val": 48,
+  "n_test": 48,
+  "val_macro_f1": 1.0,
+  "test_macro_f1": 0.8314393939393939,
+  "test_accuracy": 0.8333333333333334,
+  "epochs": 12,
+  "best_epoch": 12,
+  "cpu_time": 2.078125,
+  "peak_rss_mb": 470.3125,
+  "n_params": 5124
+}
